@@ -34,6 +34,15 @@ esac
 generator_version=$(tr -d '[:space:]' < .openapi-generator/VERSION)
 image="openapitools/openapi-generator-cli:v${generator_version}"
 
+# The generator never deletes files. Remove the models, API classes and docs the
+# previous run wrote (they are listed in .openapi-generator/FILES) so that ones
+# that left the spec disappear instead of lingering. Everything is recreated below.
+while read -r path; do
+  case "$path" in
+    lilt/models/*.py | lilt/api/*.py | docs/*.md) rm -f -- "$path" ;;
+  esac
+done < .openapi-generator/FILES
+
 # Generated output is written as the calling user, not root.
 docker run --rm \
   --user "$(id -u):$(id -g)" \
