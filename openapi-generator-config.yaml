@@ -10,3 +10,8 @@ additionalProperties:
   packageName: lilt
   projectName: lilt-python
   packageUrl: https://github.com/lilt/lilt-python
+# The generated test files are empty stubs and make the second run differ from
+# the first (the generator skips stubs that exist). Tests are hand-written.
+globalProperties:
+  modelTests: "false"
+  apiTests: "false"
