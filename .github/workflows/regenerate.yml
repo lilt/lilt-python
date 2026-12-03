@@ -1,0 +1,159 @@
+# Regenerate the SDK from LILT's public OpenAPI spec and open a PR for review.
+# Never merges anything: the org ruleset requires a human approval, and merging
+# to master is what triggers publish.yml.
+name: Regenerate SDK from the OpenAPI spec
+
+on:
+  schedule:
+    # Weekdays, once a day (UTC).
+    - cron: "17 5 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Regenerate even if the spec has not changed
+        type: boolean
+        default: false
+      bump:
+        description: Version bump level (auto = decided from the spec diff)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: regenerate
+  cancel-in-progress: false
+
+env:
+  SPEC_URL: https://support.lilt.com/api-reference/openapi-bundled.yaml
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the live spec
+        run: |
+          curl --fail --silent --show-error --location \
+            --retry 5 --retry-delay 10 --retry-all-errors --max-time 60 \
+            --output "$RUNNER_TEMP/new-spec.yaml" "$SPEC_URL"
+
+      - name: Validate the spec (YAML, has openapi, at least 40 paths)
+        run: |
+          python -m pip install --quiet pyyaml==6.0.2
+          python - "$RUNNER_TEMP/new-spec.yaml" <<'PY'
+          import sys
+          import yaml
+
+          try:
+              with open(sys.argv[1], encoding="utf-8") as handle:
+                  spec = yaml.safe_load(handle)
+          except yaml.YAMLError as error:
+              sys.exit(f"Downloaded spec is not valid YAML (an HTML error page?): {error}")
+          if not isinstance(spec, dict) or "openapi" not in spec:
+              sys.exit("Downloaded spec has no top-level 'openapi' key")
+          paths = spec.get("paths")
+          if not isinstance(paths, dict) or len(paths) < 40:
+              sys.exit(f"Downloaded spec has {len(paths) if isinstance(paths, dict) else 0} paths, expected at least 40")
+          print(f"Spec OK: openapi {spec['openapi']}, info.version {spec.get('info', {}).get('version')}, {len(paths)} paths")
+          PY
+
+      - name: Compare with the snapshot
+        id: compare
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if cmp -s "$RUNNER_TEMP/new-spec.yaml" spec/openapi-bundled.yaml; then
+            if [ "$FORCE" = "true" ]; then
+              echo "Spec unchanged, regenerating anyway (force)."
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Spec unchanged since the last snapshot: nothing to do."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute the next version
+        id: version
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          current=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' setup.py)
+          export NEXT_VERSION_REASON_FILE="$RUNNER_TEMP/bump-reason.txt"
+          export NEXT_VERSION_CHANGELOG_FILE="$RUNNER_TEMP/changelog.md"
+          next=$(scripts/next-version.sh spec/openapi-bundled.yaml "$RUNNER_TEMP/new-spec.yaml" "$current" "$BUMP")
+          {
+            echo "current=${current}"
+            echo "next=${next}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Next version: ${current} -> ${next}"
+
+      - name: Replace the snapshot
+        if: steps.compare.outputs.changed == 'true'
+        run: cp "$RUNNER_TEMP/new-spec.yaml" spec/openapi-bundled.yaml
+
+      # No build or test runs here: builds can rewrite source files, and that
+      # must not leak into the PR. CI runs on the PR branch instead.
+      - name: Regenerate the client
+        if: steps.compare.outputs.changed == 'true'
+        run: scripts/regenerate.sh spec/openapi-bundled.yaml "${{ steps.version.outputs.next }}"
+
+      - name: Write the PR body
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          CURRENT: ${{ steps.version.outputs.current }}
+          NEXT: ${{ steps.version.outputs.next }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          {
+            echo "Regenerated from ${SPEC_URL} with the generator pinned in \`.openapi-generator/VERSION\`."
+            echo
+            echo "## Version bump: ${CURRENT} -> ${NEXT}"
+            echo
+            echo "Level **$(sed -n 1p "$RUNNER_TEMP/bump-reason.txt")**: $(sed -n 2p "$RUNNER_TEMP/bump-reason.txt")."
+            if [ "$FORCE" = "true" ]; then
+              echo
+              echo "Triggered with \`force\`: the spec may be unchanged."
+            fi
+            echo
+            echo "## API changelog (oasdiff)"
+            echo
+            cat "$RUNNER_TEMP/changelog.md"
+            echo
+            echo "## Review notes"
+            echo
+            echo "- Check the public surface: removed or renamed API classes, methods and models, and changed signatures, are what would break customers."
+            echo "- CI is started on this branch by the workflow (a PR created with the built-in token does not trigger \`pull_request\` workflows)."
+            echo "- **Merging this PR triggers \`publish.yml\`, which publishes ${NEXT} to PyPI** if tag \`v${NEXT}\` does not exist yet."
+          } > "$RUNNER_TEMP/pr-body.md"
+
+      - name: Open or update the pull request
+        id: pr
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: openapi-bindings
+          base: master
+          commit-message: "chore(sdk): regenerate from the public API spec (${{ steps.version.outputs.next }})"
+          title: "chore(sdk): regenerate from the public API spec (${{ steps.version.outputs.next }})"
+          body-path: ${{ runner.temp }}/pr-body.md
+          delete-branch: true
+
+      - name: Start CI on the branch
+        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci.yml --ref openapi-bindings

@@ -1,0 +1,83 @@
+# The PR gate. Fully offline: unit tests, contract tests against a local mock of
+# the published spec, and a package build. No secrets, no calls to LILT servers.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r test-requirements.txt
+      - name: Lint (syntax errors and undefined names only)
+        run: flake8 lilt test contract_tests --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Unit tests
+        run: pytest test --cov=lilt
+
+  contract:
+    name: Contract tests (mock server from spec snapshot)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r test-requirements.txt
+      - name: Start Prism mock server
+        run: |
+          nohup npx --yes @stoplight/prism-cli@5.16.0 mock spec/openapi-bundled.yaml -p 4010 > prism.log 2>&1 &
+          for _ in $(seq 1 60); do
+            if grep -q "Prism is listening" prism.log; then exit 0; fi
+            sleep 2
+          done
+          echo "Prism did not start:" >&2
+          cat prism.log >&2
+          exit 1
+      - name: Contract tests
+        run: pytest contract_tests
+      - name: Show mock server log on failure
+        if: failure()
+        run: cat prism.log
+
+  build:
+    name: Build package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and check the distribution
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          twine check dist/*
