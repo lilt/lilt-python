@@ -1,0 +1,17 @@
+# Options for scripts/regenerate.sh. The generator version is pinned by
+# .openapi-generator/VERSION; the package version is passed by the script.
+generatorName: python
+outputDir: .
+templateDir: templates
+skipValidateSpec: true
+gitUserId: lilt
+gitRepoId: lilt-python
+additionalProperties:
+  packageName: lilt
+  projectName: lilt-python
+  packageUrl: https://github.com/lilt/lilt-python
+# The generated test files are empty stubs and make the second run differ from
+# the first (the generator skips stubs that exist). Tests are hand-written.
+globalProperties:
+  modelTests: "false"
+  apiTests: "false"

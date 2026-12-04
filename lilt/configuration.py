@@ -114,6 +114,7 @@ AuthSettings = TypedDict(
     "AuthSettings",
     {
         "BasicAuth": BasicAuthSetting,
+        # LILT: legacy scheme kept for backward compatibility, see AGENTS.md
         "ApiKeyAuth": APIKeyAuthSetting,
     },
     total=False,
@@ -168,25 +169,6 @@ class Configuration:
     :param key_file: the path to a client key file, for mTLS. 
 
     :Example:
-
-    API Key Authentication Example.
-    Given the following security scheme in the OpenAPI specification:
-      components:
-        securitySchemes:
-          cookieAuth:         # name for the security scheme
-            type: apiKey
-            in: cookie
-            name: JSESSIONID  # cookie name
-
-    You can programmatically set the cookie:
-
-conf = lilt.Configuration(
-    api_key={'cookieAuth': 'abc123'}
-    api_key_prefix={'cookieAuth': 'JSESSIONID'}
-)
-
-    The following cookie will be added to the HTTP request:
-       Cookie: JSESSIONID abc123
 
     HTTP Basic Authentication Example.
     Given the following security scheme in the OpenAPI specification:
@@ -539,19 +521,32 @@ conf = lilt.Configuration(
                 'key': 'Authorization',
                 'value': self.get_basic_auth_token()
             }
+        # LILT: legacy `ApiKeyAuth` scheme, kept for backward compatibility
+        # (see AGENTS.md). The spec declares only BasicAuth. The REST
+        # API is retiring the key in the URL, so a key configured as
+        # `api_key['ApiKeyAuth']` is sent as HTTP Basic authentication (key as
+        # username and password). The prefix is not applied.
         if 'ApiKeyAuth' in self.api_key:
-            # The REST API is retiring the key in the URL, so a key configured
-            # here is sent as HTTP Basic authentication (key as username and
-            # password). The prefix is not applied.
             key = self.api_key['ApiKeyAuth']
+            legacy_authorization = urllib3.util.make_headers(
+                basic_auth=key + ':' + key
+            ).get('authorization')
             auth['ApiKeyAuth'] = {
                 'type': 'api_key',
                 'in': 'header',
                 'key': 'Authorization',
-                'value': urllib3.util.make_headers(
-                    basic_auth=key + ':' + key
-                ).get('authorization'),
+                'value': legacy_authorization,
             }
+            # API methods generated from the spec list only `BasicAuth`, so the
+            # legacy key must also be offered under that name or it would be
+            # ignored. Explicit username and password still take precedence.
+            if 'BasicAuth' not in auth:
+                auth['BasicAuth'] = {
+                    'type': 'basic',
+                    'in': 'header',
+                    'key': 'Authorization',
+                    'value': legacy_authorization,
+                }
         return auth
 
     def to_debug_report(self) -> str:
