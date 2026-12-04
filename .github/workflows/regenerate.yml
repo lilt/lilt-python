@@ -4,9 +4,6 @@
 name: Regenerate SDK from the OpenAPI spec
 
 on:
-  schedule:
-    # Weekdays, once a day (UTC).
-    - cron: "17 5 * * 1-5"
   workflow_dispatch:
     inputs:
       force:
