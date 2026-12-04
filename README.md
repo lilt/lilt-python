@@ -1,3 +1,5 @@
+> **Deprecation notice:** This SDK is deprecated as of the final 4.0.0 release and will receive no further planned updates. Please use the LILT REST API directly: https://support.lilt.com/api-reference
+
 # lilt-python
 LILT API Support: https://lilt.atlassian.net/servicedesk/customer/portals
 
